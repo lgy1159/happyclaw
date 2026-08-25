@@ -2051,6 +2051,37 @@ const RELATIVE_IMAGE_EXTENSIONS = new Set([
 ]);
 
 /**
+ * Resolve the root that IPC-relative file paths are anchored to.
+ *
+ * Must mirror how container-runner derives HAPPYCLAW_WORKSPACE_GROUP: a
+ * host-mode agent works out of its custom_cwd, everything else out of
+ * GROUPS_DIR/<folder>. The agent-runner validates the file against that root
+ * before sending the IPC, so anchoring to a different root here rejects paths
+ * the runner already confirmed exist.
+ */
+function resolveIpcWorkspaceRoot(
+  sourceGroup: string,
+  sourceGroupEntry: RegisteredGroup | undefined,
+): string {
+  const defaultRoot = path.join(GROUPS_DIR, sourceGroup);
+  const customCwd = sourceGroupEntry?.customCwd?.trim();
+  if (
+    sourceGroupEntry?.executionMode !== 'host' ||
+    !customCwd ||
+    !path.isAbsolute(customCwd)
+  ) {
+    return defaultRoot;
+  }
+  try {
+    // container-runner realpaths the cwd before handing it to the runner, so
+    // a symlinked project dir must resolve identically on both sides.
+    return fs.realpathSync(customCwd);
+  } catch {
+    return defaultRoot;
+  }
+}
+
+/**
  * Resolve the IM JID that send_image / send_file / other media MCP tools
  * should target. Three cases:
  * - Conversation agent: use the agent-bound route map (IM channel the
@@ -11594,36 +11625,22 @@ function startIpcWatcher(): void {
           withFileTypes: true,
         });
 
-        // 清理孤儿结果文件（容器崩溃或超时后残留，超过 10 分钟自动删除）
-        const RESULT_FILE_PREFIXES = [
-          'install_skill_result_',
-          'uninstall_skill_result_',
-          'list_tasks_result_',
-          'schedule_task_result_',
-          'cancel_task_result_',
-          'pause_task_result_',
-          'resume_task_result_',
-          'update_task_result_',
-          'run_task_now_result_',
-          'stop_task_run_result_',
-          'restore_task_result_',
-          'list_task_runs_result_',
-          'send_file_result_',
-          'discord_get_history_result_',
-          'discord_get_channel_info_result_',
-          'discord_get_server_info_result_',
-          'agent_profile_list_result_',
-          'agent_profile_get_result_',
-          'agent_profile_draft_get_result_',
-          'agent_capability_catalog_result_',
-          'agent_profile_prepare_result_',
-          'agent_profile_publish_result_',
-          'agent_profile_discard_result_',
-          'workspace_memory_result_',
-          'happyclaw_owner_profile_result_',
-        ];
-        const isResultFile = (name: string) =>
-          RESULT_FILE_PREFIXES.some((p) => name.startsWith(p));
+        // 结果文件识别。用于两件事：清理孤儿回执（>10 分钟）+ 把回执排除在
+        // 待处理请求之外。
+        //
+        // 这里**故意不用能力名白名单**。白名单漏掉一项不会报错，而是静默降级成
+        // 一个极难定位的故障：host 自己写出的 `<type>_result_<id>.json` 不被认作
+        // 回执 → 被当成新请求读走 → JSON 里没有 `type` 字段 → 打一条 type 为空的
+        // `Unknown IPC task type` → 紧接着 unlink 删掉 → 容器侧 pollIpcResult
+        // 永远读不到，空等满超时。`feishu_capability_result_` 和
+        // `send_message_result_` 就是这么漏的（实测：回执落盘不到 1 秒即被吃掉，
+        // runner 的 500ms 轮询根本抢不到，稳定 120s 超时）。
+        //
+        // 改用形状判据：请求文件名由 writeIpcFile 生成，形如
+        // `<epochMs>-<base36>.json`，不含下划线；回执文件名由 writeTaskResult
+        // 生成，恒为 `<type>_result_<requestId>.json`。两者永不重叠，且新增能力
+        // 时无需再维护任何名单。
+        const isResultFile = (name: string) => name.includes('_result_');
 
         for (const entry of allEntries) {
           if (
@@ -14017,11 +14034,20 @@ async function processTaskIpc(
 
         try {
           // Resolve to workspace path - IPC sends relative paths from workspace/group
-          const fullPath = path.join(GROUPS_DIR, sourceGroup, data.filePath);
+          // The agent-runner resolves these against HAPPYCLAW_WORKSPACE_GROUP,
+          // which for a host-mode agent is its custom_cwd rather than
+          // GROUPS_DIR/<folder>. Resolving against a different root here made
+          // the runner's existence check pass and this one fail, so host-mode
+          // agents could never deliver a file. Mirror the runner's root.
+          const workspaceRoot = resolveIpcWorkspaceRoot(
+            sourceGroup,
+            sourceGroupEntry,
+          );
+          const fullPath = path.join(workspaceRoot, data.filePath);
 
           // Path traversal protection: ensure resolved path stays within workspace
           let resolvedPath = path.resolve(fullPath);
-          const safeRoot = path.resolve(GROUPS_DIR, sourceGroup) + path.sep;
+          const safeRoot = path.resolve(workspaceRoot) + path.sep;
           if (!resolvedPath.startsWith(safeRoot)) {
             logger.warn(
               { sourceGroup, filePath: data.filePath, resolvedPath },
@@ -18988,11 +19014,18 @@ function resolveFeishuConversationPlanForMessage(
   messageMeta: ChannelMessageMeta,
 ): FeishuConversationPlan {
   const group = registeredGroups[chatJid] ?? getRegisteredGroup(chatJid);
+  // Topic-vs-chat mode decides whether every message spawns its own Feishu
+  // topic and its own Agent session, and it can be flipped on the Feishu side
+  // at any time with no event we subscribe to. The in-memory group cache is
+  // filled once and never invalidated for these two fields, so a stale 'topic'
+  // there would keep minting topics until the process restarts. Read the mode
+  // from the authoritative row instead; provider syncs write corrections there.
+  const modeSource = getRegisteredGroup(chatJid) ?? group;
   const chatMode =
-    group?.feishu_chat_mode === 'topic' ||
-    group?.feishu_group_message_type === 'thread'
+    modeSource?.feishu_chat_mode === 'topic' ||
+    modeSource?.feishu_group_message_type === 'thread'
       ? 'topic'
-      : (group?.feishu_chat_mode ??
+      : (modeSource?.feishu_chat_mode ??
         (messageMeta.chatType === 'p2p' ? 'p2p' : 'group'));
   const activationMode = group?.activation_mode ?? 'auto';
   const mentionRequired = feishuRequiresMention(

@@ -170,6 +170,46 @@ describe('Feishu conversation policy', () => {
     });
   });
 
+  test('a topic-mode chat with no thread anchor degrades to the shared session', () => {
+    // Regression: a Feishu chat switched from topic mode back to an ordinary
+    // group emits no event, so the cached mode can read 'topic' while inbound
+    // messages carry neither thread_id nor root_id. Anchoring to the message's
+    // own id turned that missing signal into a brand new topic per message,
+    // plus a fresh Agent session each time.
+    expect(
+      plan({
+        chatMode: 'topic',
+        threadId: undefined,
+        rootId: undefined,
+        messageId: 'om_plain_group_message',
+      }),
+    ).toMatchObject({
+      disabled: false,
+      allowWithoutMention: true,
+      independentContext: false,
+      reason: 'shared_chat',
+    });
+
+    // Nothing may anchor a reply, otherwise delivery still sets reply_in_thread.
+    const degraded = plan({
+      chatMode: 'topic',
+      messageId: 'om_plain_group_message',
+    });
+    expect(degraded.rootMessageId).toBeUndefined();
+    expect(degraded.contextId).toBeUndefined();
+  });
+
+  test('a topic-mode chat still isolates when only root_id is present', () => {
+    expect(
+      plan({ chatMode: 'topic', rootId: 'om_topic_root' }),
+    ).toMatchObject({
+      independentContext: true,
+      contextId: 'om_topic_root',
+      rootMessageId: 'om_topic_root',
+      reason: 'new_native_topic',
+    });
+  });
+
   test('topic mention mode requires mention only until the topic is active', () => {
     expect(
       plan({

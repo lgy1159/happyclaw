@@ -11,6 +11,7 @@ import {
   storeMessageDirect,
   updateChatName,
   updateRegisteredGroupAvatar,
+  updateRegisteredGroupChatMode,
 } from './db.js';
 import { logger } from './logger.js';
 import {
@@ -4070,6 +4071,16 @@ export function createFeishuConnection(
               updateRegisteredGroupAvatar(scopedJid, chat.avatar);
             }
             updateChatName(scopedJid, chatName);
+            // The authoritative topic/chat mode is already in hand here. A chat
+            // switched out of topic mode emits no event HappyClaw subscribes
+            // to, so this sync is the only path that can correct a stale mode.
+            // Conversation routing reads the mode straight from the DB row, so
+            // this write-back is what actually takes effect there.
+            updateRegisteredGroupChatMode(
+              scopedJid,
+              extendedChat.chat_mode,
+              extendedChat.group_message_type,
+            );
             rememberChatProgress(chat.chat_id, 0, extendedChat.chat_type);
           }
 

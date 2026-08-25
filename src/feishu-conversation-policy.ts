@@ -131,6 +131,20 @@ export function resolveFeishuConversationPlan(
         reason: 'mention_required',
       };
     }
+    // A real topic container always carries a thread or root anchor. Falling
+    // back to the message's own id here would turn "no thread signal" into
+    // "mint a brand new topic" — a side effect manufactured out of missing
+    // data. When the chat claims topic mode but supplies neither anchor, the
+    // cached mode is the thing most likely to be wrong, so degrade to the
+    // shared chat session rather than anchoring a topic to this message.
+    if (!input.threadId && !input.rootId) {
+      return {
+        disabled: false,
+        allowWithoutMention: !mentionRequired,
+        independentContext: false,
+        reason: 'shared_chat',
+      };
+    }
     const contextId = input.threadId || input.rootId || input.messageId;
     return {
       disabled: false,

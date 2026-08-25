@@ -10994,6 +10994,43 @@ export function updateRegisteredGroupAvatar(
   return result.changes > 0;
 }
 
+/**
+ * Persist the Feishu chat mode reported by a live provider sync.
+ *
+ * A chat can be switched between topic ("话题") and ordinary chat mode at any
+ * time on the Feishu side, and that switch produces no event HappyClaw
+ * subscribes to. Without a write-back path the cached mode is only ever filled
+ * when empty, so a stale 'topic' survives until the process restarts and keeps
+ * every ordinary message anchored to a freshly minted topic.
+ */
+export function updateRegisteredGroupChatMode(
+  jid: string,
+  chatMode: string | undefined,
+  groupMessageType: string | undefined,
+): boolean {
+  const mode = chatMode?.trim();
+  const messageType = groupMessageType?.trim();
+  if (!mode && !messageType) return false;
+  const result = db
+    .prepare(
+      `UPDATE registered_groups
+       SET feishu_chat_mode = COALESCE(?, feishu_chat_mode),
+           feishu_group_message_type = COALESCE(?, feishu_group_message_type)
+       WHERE jid = ?
+         AND (COALESCE(feishu_chat_mode, '') <> COALESCE(?, feishu_chat_mode, '')
+              OR COALESCE(feishu_group_message_type, '')
+                 <> COALESCE(?, feishu_group_message_type, ''))`,
+    )
+    .run(
+      mode ?? null,
+      messageType ?? null,
+      jid,
+      mode ?? null,
+      messageType ?? null,
+    );
+  return result.changes > 0;
+}
+
 export function deleteRegisteredGroup(jid: string): void {
   db.transaction(() => {
     const existing = getRegisteredGroup(jid);

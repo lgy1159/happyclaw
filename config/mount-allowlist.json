@@ -4,8 +4,38 @@
       "path": "~",
       "allowReadWrite": true,
       "description": "Full home directory access"
+    },
+    {
+      "path": "/home/fddeploy/fleetdeck",
+      "allowReadWrite": true,
+      "description": "FleetDeck fleetdeck terminal workdir (migrated agent, option B: root accepted 2026-08-25)"
+    },
+    {
+      "path": "/home/fddeploy/literary",
+      "allowReadWrite": true,
+      "description": "FleetDeck literary terminal workdir (migrated agent, option B: root accepted 2026-08-25)"
+    },
+    {
+      "path": "/home/fddeploy/stone",
+      "allowReadWrite": true,
+      "description": "FleetDeck stone terminal workdir (migrated agent, option B: root accepted 2026-08-25)"
+    },
+    {
+      "path": "/home/fddeploy/happyclaw-toc",
+      "allowReadWrite": true,
+      "description": "FleetDeck happyclaw-toc terminal workdir (migrated agent, option B: root accepted 2026-08-25)"
+    },
+    {
+      "path": "/home/fddeploy/happyclaw",
+      "allowReadWrite": true,
+      "description": "FleetDeck happyclaw terminal REAL workdir (verified via /proc/<pane_pid>/cwd)"
     }
   ],
-  "blockedPatterns": [],
+  "blockedPatterns": [
+    "**/.ssh/**",
+    "**/.aws/**",
+    "**/.gnupg/**",
+    "**/.config/gcloud/**"
+  ],
   "nonMainReadOnly": true
 }
