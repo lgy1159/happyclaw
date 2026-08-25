@@ -108,9 +108,21 @@ export function resolveFeishuConversationPlan(
   // A real Feishu topic/thread keeps its durable identity even when the user
   // mentions the bot again inside that topic. Mentions inside an established
   // thread must never create nested conversation agents.
+  //
+  // The same holds for a mention carrying no anchor at all. In an ordinary
+  // group the bot's reply need not open a native thread, so a follow-up
+  // mention comes back with neither `thread_id` nor `root_id`; requiring
+  // `threadId` here sent it on to `new_mention_context`, which minted another
+  // context and another Runtime Session for every single mention. The caller
+  // only resolves an anchorless `activeContext` for a mentioned message, so
+  // the mention gate is unaffected.
+  //
+  // A `root_id` without a thread is different and still falls through: that is
+  // an ordinary reply chain, and inheriting it would merge the new request
+  // into an older Agent session.
   if (
     input.activeContext &&
-    (topicChat || (mentionRequired && input.threadId))
+    (topicChat || (mentionRequired && (!!input.threadId || !input.rootId)))
   ) {
     return {
       disabled: false,

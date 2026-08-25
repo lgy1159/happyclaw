@@ -73,6 +73,27 @@ describe('Feishu conversation policy', () => {
     });
   });
 
+  test('ordinary anchorless follow-up mention re-enters the active context', () => {
+    // The bot's reply need not open a native thread, so the next mention comes
+    // back with no thread_id and no root_id. Minting a context here gave the
+    // group one Runtime Session per mention, without bound.
+    expect(
+      plan({
+        activationMode: 'when_mentioned',
+        mentionedBot: true,
+        activeContext: {
+          contextId: 'om_first_mention',
+          rootMessageId: 'om_first_mention',
+        },
+      }),
+    ).toMatchObject({
+      independentContext: true,
+      contextId: 'om_first_mention',
+      rootMessageId: 'om_first_mention',
+      reason: 'active_context',
+    });
+  });
+
   test('ordinary reply-chain mention starts a fresh context on the mentioned message', () => {
     expect(
       plan({

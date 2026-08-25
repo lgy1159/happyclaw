@@ -11548,6 +11548,28 @@ export function getImContextBindingByRootMessageId(
   return row ? mapImContextBindingRow(row) : undefined;
 }
 
+/**
+ * The chat's most recently active context, used only for a genuinely
+ * top-level message — one carrying no thread, root or context anchor at all.
+ * Such a message belongs to whatever conversation the chat is currently in;
+ * without this, every new mention in an ordinary group minted another context
+ * and another Runtime Session, growing without bound.
+ */
+export function getLatestImContextBinding(
+  sourceJid: string,
+  contextType: 'thread',
+): ImContextBinding | undefined {
+  const row = db
+    .prepare(
+      `SELECT * FROM im_context_bindings
+       WHERE source_jid = ? AND context_type = ?
+       ORDER BY last_active_at DESC, created_at DESC
+       LIMIT 1`,
+    )
+    .get(sourceJid, contextType) as Record<string, unknown> | undefined;
+  return row ? mapImContextBindingRow(row) : undefined;
+}
+
 export function upsertImContextBinding(binding: ImContextBinding): void {
   db.prepare(
     `INSERT INTO im_context_bindings (

@@ -178,6 +178,7 @@ import {
   cleanupOldBillingAuditLog,
   getImContextBinding,
   getImContextBindingByRootMessageId,
+  getLatestImContextBinding,
   upsertImContextBinding,
   touchImContextBindingActivity,
   updateAgentContextInfo,
@@ -19099,6 +19100,25 @@ function findActiveFeishuContext(
       return {
         contextId: binding.context_id,
         rootMessageId: binding.root_message_id || messageMeta.rootId,
+      };
+    }
+  }
+
+  // A message with no context, thread or root anchor is genuinely top-level.
+  // In an ordinary group the bot's reply may not create a native thread, so a
+  // follow-up mention arrives anchorless and used to fall through to
+  // "mint a brand new context" — one Runtime Session per mention, forever.
+  // The chat's current conversation is the honest answer for such a message.
+  //
+  // Only a mention may do this. Admitting an anchorless *unmentioned* message
+  // into the active context would quietly turn `when_mentioned` into `always`
+  // for the whole chat once any context exists.
+  if (candidateIds.length === 0 && messageMeta.mentionedBot === true) {
+    const binding = getLatestImContextBinding(chatJid, 'thread');
+    if (isUsableFeishuContextBinding(binding, expectedWorkspaceJid)) {
+      return {
+        contextId: binding.context_id,
+        rootMessageId: binding.root_message_id || binding.context_id,
       };
     }
   }
