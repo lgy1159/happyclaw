@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { GROUPS_DIR, MAX_FILE_SIZE } from './config.js';
-import { getJidsByFolder, getRegisteredGroup } from './db.js';
+import { getFolderOwnerGroup } from './db.js';
 import {
   agentVisibleAttachmentPath,
   resolveExecutionRoot,
@@ -16,12 +16,11 @@ function resolveGroupExecution(
   groupFolder: string,
 ): { executionMode?: string | null; customCwd?: string | null } | undefined {
   try {
-    for (const jid of getJidsByFolder(groupFolder)) {
-      const entry = getRegisteredGroup(jid);
-      if (entry?.executionMode === 'host' && entry.customCwd?.trim()) {
-        return entry;
-      }
-    }
+    // The folder's owner, not "the first row under this folder that looks like
+    // a host workspace". Channel bindings are stored under the folder they
+    // were created in while routing elsewhere, and their execution fields are
+    // leftovers; picking one up would hand out a root belonging to no agent.
+    return getFolderOwnerGroup(groupFolder);
   } catch {
     // The file is already written; this lookup only decides how to name it.
     // Failing the whole download because the registry was unreadable would

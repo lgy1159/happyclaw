@@ -203,6 +203,7 @@ import {
   restorePromotingFollowUpBatch,
   setMessageFollowUp,
   updateQueuedFollowUpContent,
+  getFolderOwnerGroup,
 } from './db.js';
 import type { WorkspaceRootKind } from './db.js';
 import {
@@ -2618,18 +2619,18 @@ function extractFeishuCardText(text: string): string | null {
 function resolveWorkspaceImageRoots(
   groupFolder: string,
 ): WorkspaceRoot[] {
-  const roots: WorkspaceRoot[] = [
-    { kind: 'state', path: path.resolve(GROUPS_DIR, groupFolder) },
-  ];
-  for (const jid of getJidsByFolder(groupFolder)) {
-    // Authoritative DB row, not the registeredGroups cache: execution_mode and
-    // custom_cwd are fill-once in that cache, so a cached row can disagree.
-    const entry = getRegisteredGroup(jid);
-    if (!entry || entry.executionMode !== 'host') continue;
-    const root = resolveIpcWorkspaceRoot(groupFolder, entry);
-    if (!roots.some((candidate) => candidate.path === root)) {
-      roots.push({ kind: 'execution', path: root });
-    }
+  const stateRoot = path.resolve(GROUPS_DIR, groupFolder);
+  const roots: WorkspaceRoot[] = [{ kind: 'state', path: stateRoot }];
+  // The folder's owning workspace decides the execution root. Scanning every
+  // row sharing the folder also picked up channel bindings, whose execution
+  // fields are leftovers from how they were created and describe no agent.
+  //
+  // Authoritative DB row, not the registeredGroups cache: execution_mode and
+  // custom_cwd are fill-once in that cache, so a cached row can disagree.
+  const owner = getFolderOwnerGroup(groupFolder);
+  if (owner?.executionMode === 'host') {
+    const root = resolveIpcWorkspaceRoot(groupFolder, owner);
+    if (root !== stateRoot) roots.push({ kind: 'execution', path: root });
   }
   return roots;
 }
