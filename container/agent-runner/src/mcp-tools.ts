@@ -730,8 +730,21 @@ export function createMcpTools(ctx: McpContext): SdkMcpToolDefinition<any>[] {
           .string()
           .startsWith('/open-apis/')
           .describe('Absolute Feishu OpenAPI path beginning with /open-apis/'),
-        query: z.record(z.string(), z.unknown()).optional(),
-        body: z.unknown().optional(),
+        query: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe('Query-string parameters.'),
+        // `z.unknown()` serialises to a bare `{}` in the tool's JSON Schema:
+        // no type, no description, nothing telling the caller this parameter
+        // carries the request payload. Spelling out object-or-array keeps
+        // every real Feishu body shape accepted while giving the schema
+        // something to show.
+        body: z
+          .union([z.record(z.string(), z.unknown()), z.array(z.unknown())])
+          .optional()
+          .describe(
+            'JSON request body for POST/PUT/PATCH, sent verbatim as the request payload.',
+          ),
       },
       async (args) =>
         feishuResult(
