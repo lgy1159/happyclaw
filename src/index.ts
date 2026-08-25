@@ -2607,6 +2607,51 @@ function extractFeishuCardText(text: string): string | null {
   }
 }
 
+/**
+ * Roots a reply-embedded relative image path may legitimately resolve against.
+ *
+ * Same defect class as the send_file root mismatch, on the reply-text path:
+ * a host-mode agent writes `![x](chart.png)` relative to its custom_cwd, so
+ * anchoring only to GROUPS_DIR/<folder> silently dropped every image it
+ * embedded — no warning, the text just arrived without the attachment. The
+ * GROUPS_DIR root stays in the list because inbound IM downloads land there
+ * regardless of execution mode, and a re-sent download must keep working.
+ *
+ * Keyed by folder rather than by group entry because that is all the callers
+ * have; the execution mode lives on the registered_groups rows sharing it.
+ */
+function resolveWorkspaceImageRoots(groupFolder: string): string[] {
+  const roots = [path.resolve(GROUPS_DIR, groupFolder)];
+  for (const jid of getJidsByFolder(groupFolder)) {
+    // Authoritative DB row, not the registeredGroups cache: execution_mode and
+    // custom_cwd are fill-once in that cache, so a cached row can disagree.
+    const entry = getRegisteredGroup(jid);
+    if (!entry || entry.executionMode !== 'host') continue;
+    const root = resolveIpcWorkspaceRoot(groupFolder, entry);
+    if (!roots.includes(root)) roots.push(root);
+  }
+  return roots;
+}
+
+/**
+ * Express an absolute in-workspace path relative to the root that contains it.
+ *
+ * Persisted outbox payloads store a workspace-relative path and replay
+ * re-resolves it. Relativising against GROUPS_DIR unconditionally turned a
+ * custom_cwd file into a `../../..` escape string, which replay then rejected
+ * as leaving the workspace — so the retry of an already-successful delivery
+ * failed permanently. Pick the root the file actually lives under.
+ */
+function relativeToWorkspaceRoot(groupFolder: string, absPath: string): string {
+  const roots = resolveWorkspaceImageRoots(groupFolder);
+  for (const root of roots) {
+    if (absPath === root || absPath.startsWith(root + path.sep)) {
+      return path.relative(root, absPath);
+    }
+  }
+  return path.relative(roots[0]!, absPath);
+}
+
 /** Send a message to an IM channel with automatic fail-count tracking and auto-unbind. */
 function extractLocalImImagePaths(
   text: string,
@@ -2614,7 +2659,6 @@ function extractLocalImImagePaths(
 ): string[] {
   if (!groupFolder || !text) return [];
 
-  const workspaceRoot = path.resolve(GROUPS_DIR, groupFolder);
   const seen = new Set<string>();
   const imagePaths: string[] = [];
   const candidates: string[] = [];
@@ -2645,26 +2689,33 @@ function extractLocalImImagePaths(
     pushCandidate(match[1] || '');
   }
 
+  // Only touch the DB once a reply actually embeds something image-shaped.
+  const workspaceRoots =
+    candidates.length > 0 ? resolveWorkspaceImageRoots(groupFolder) : [];
+
   for (const candidate of candidates) {
-    const resolved = path.resolve(workspaceRoot, candidate);
-    const ext = path.extname(resolved).toLowerCase();
-    if (!RELATIVE_IMAGE_EXTENSIONS.has(ext)) continue;
-    if (
-      resolved !== workspaceRoot &&
-      !resolved.startsWith(workspaceRoot + path.sep)
-    )
+    if (!RELATIVE_IMAGE_EXTENSIONS.has(path.extname(candidate).toLowerCase()))
       continue;
-    // Symlink-escape protection: reject paths whose realpath leaves the
-    // workspace (a symlink with an in-workspace lexical path could otherwise
-    // exfiltrate arbitrary host/other-user files via IM).
-    if (!isRealpathInside(resolved, workspaceRoot)) continue;
-    if (seen.has(resolved)) continue;
-    try {
-      if (!fs.statSync(resolved).isFile()) continue;
-      seen.add(resolved);
-      imagePaths.push(resolved);
-    } catch {
-      continue;
+    for (const workspaceRoot of workspaceRoots) {
+      const resolved = path.resolve(workspaceRoot, candidate);
+      if (
+        resolved !== workspaceRoot &&
+        !resolved.startsWith(workspaceRoot + path.sep)
+      )
+        continue;
+      // Symlink-escape protection: reject paths whose realpath leaves the
+      // workspace (a symlink with an in-workspace lexical path could otherwise
+      // exfiltrate arbitrary host/other-user files via IM).
+      if (!isRealpathInside(resolved, workspaceRoot)) continue;
+      if (seen.has(resolved)) break;
+      try {
+        if (!fs.statSync(resolved).isFile()) continue;
+        seen.add(resolved);
+        imagePaths.push(resolved);
+        break;
+      } catch {
+        continue;
+      }
     }
   }
 
@@ -10922,8 +10973,8 @@ function startIpcWatcher(): void {
                             kind: 'im_image',
                             targetJid,
                             workspaceFolder: sourceGroup,
-                            filePath: path.relative(
-                              path.resolve(GROUPS_DIR, sourceGroup),
+                            filePath: relativeToWorkspaceRoot(
+                              sourceGroup,
                               imagePath,
                             ),
                             mimeType,
@@ -10973,8 +11024,8 @@ function startIpcWatcher(): void {
                               targetChannel: channel,
                               ownerId: sourceGroupEntry.created_by,
                               workspaceFolder: sourceGroup,
-                              filePath: path.relative(
-                                path.resolve(GROUPS_DIR, sourceGroup),
+                              filePath: relativeToWorkspaceRoot(
+                                sourceGroup,
                                 imagePath,
                               ),
                               mimeType: detectImageMimeType(imageBuffer),
@@ -14140,8 +14191,22 @@ async function processTaskIpc(
             // not stop a symlink (inside the workspace) pointing at host/other-user
             // files. Re-verify the final path (original OR downloads fallback)
             // resolves inside the workspace before reading it for delivery.
-            const sendRoot = path.resolve(GROUPS_DIR, sourceGroup);
-            if (!isRealpathInside(resolvedPath, sendRoot)) {
+            //
+            // Two roots are legitimate and they are not the same directory for
+            // a host-mode agent: the agent's own workspace is its custom_cwd
+            // (what the lexical check above used), while inbound IM downloads
+            // always land in GROUPS_DIR/<folder>/downloads regardless of
+            // execution mode -- that is where the fallback lookup found the
+            // file. Anchoring to GROUPS_DIR alone rejected every ordinary file
+            // a host-mode agent tried to send; anchoring to custom_cwd alone
+            // would reject every re-sent IM download instead.
+            const sendRoots = [
+              resolveIpcWorkspaceRoot(sourceGroup, sourceGroupEntry),
+              path.resolve(GROUPS_DIR, sourceGroup),
+            ];
+            if (
+              !sendRoots.some((root) => isRealpathInside(resolvedPath, root))
+            ) {
               logger.warn(
                 { sourceGroup, filePath: data.filePath, resolvedPath },
                 'Symlink traversal attempt blocked in send_file IPC',
@@ -21917,19 +21982,39 @@ async function main(): Promise<void> {
           payload.kind === 'im_channel_image' ||
           payload.kind === 'im_channel_file'
         ) {
-          const workspaceRoot = path.resolve(
-            GROUPS_DIR,
+          // The persisted path is relative to the root the agent was working
+          // out of, which for a host-mode agent is its custom_cwd. Anchoring
+          // replay to GROUPS_DIR alone rejected those payloads with "left its
+          // workspace" — a permanent failure on retry for a file that was
+          // delivered fine the first time. Try each legitimate root and keep
+          // the containment check per-root, so a path may not escape the root
+          // it was matched against.
+          const workspaceRoots = resolveWorkspaceImageRoots(
             payload.workspaceFolder,
           );
-          const resolvedPath = path.resolve(workspaceRoot, payload.filePath);
-          if (
-            resolvedPath !== workspaceRoot &&
-            !resolvedPath.startsWith(`${workspaceRoot}${path.sep}`)
-          ) {
-            throw new Error('Persisted notification path left its workspace');
+          let resolvedPath: string | null = null;
+          let lexicallyContained = false;
+          for (const workspaceRoot of workspaceRoots) {
+            const candidate = path.resolve(workspaceRoot, payload.filePath);
+            if (
+              candidate !== workspaceRoot &&
+              !candidate.startsWith(`${workspaceRoot}${path.sep}`)
+            ) {
+              continue;
+            }
+            lexicallyContained = true;
+            // Also rejects a path that does not exist under this root, so an
+            // ambiguous relative path falls through to the root that has it.
+            if (!isRealpathInside(candidate, workspaceRoot)) continue;
+            resolvedPath = candidate;
+            break;
           }
-          if (!isRealpathInside(resolvedPath, workspaceRoot)) {
-            throw new Error('Persisted notification file is unavailable');
+          if (!resolvedPath) {
+            throw new Error(
+              lexicallyContained
+                ? 'Persisted notification file is unavailable'
+                : 'Persisted notification path left its workspace',
+            );
           }
           if (
             payload.kind === 'im_image' ||
