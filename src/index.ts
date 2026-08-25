@@ -7680,6 +7680,25 @@ async function processGroupMessages(chatJid: string): Promise<boolean> {
                   heldCardBaseText() + answerProjection.visibleAnswerText,
                 );
               }
+              // Narration — assistant text in a message that also called a
+              // tool — is deliberately kept out of the answer body so IM still
+              // receives exactly one canonical reply. But it was collected and
+              // then dropped on the floor, so a long tool-driven turn left the
+              // card sitting on its placeholder while the Web transcript
+              // showed the full commentary. Surface it as progress, which is
+              // where the card already reports activity.
+              if (answerProjection?.narrationDiscarded) {
+                const narration = turnOutputCoordinators
+                  .get(streamInputTurnId)
+                  ?.lastNarration?.replace(/\s+/g, ' ')
+                  .trim();
+                if (narration) {
+                  streamingSession.setSystemStatus(narration.slice(0, 160));
+                  streamingSession.pushRecentEvent(
+                    `💬 ${narration.slice(0, 80)}`,
+                  );
+                }
+              }
               if (
                 se.eventType === 'usage' &&
                 se.usage &&
@@ -15981,6 +16000,23 @@ async function processAgentConversation(
           agentStreamingSession.append(
             heldAgentBaseText() + agentAnswerProjection.visibleAnswerText,
           );
+        }
+        // Same as the main card: narration stays out of the answer body but
+        // belongs in the progress surface rather than being discarded.
+        if (
+          agentAnswerProjection?.narrationDiscarded &&
+          agentStreamingSession.isActive()
+        ) {
+          const narration = agentTurnOutputCoordinators
+            .get(agentStreamInputTurnId)
+            ?.lastNarration?.replace(/\s+/g, ' ')
+            .trim();
+          if (narration) {
+            agentStreamingSession.setSystemStatus(narration.slice(0, 160));
+            agentStreamingSession.pushRecentEvent(
+              `💬 ${narration.slice(0, 80)}`,
+            );
+          }
         }
         if (se.eventType === 'usage' && se.usage && heldAgentParts.length > 0) {
           // 挂起中：累计 usage 增量，不喂卡（定稿后合并补丁）
