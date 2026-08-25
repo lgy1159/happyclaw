@@ -10885,6 +10885,23 @@ export function setRegisteredGroup(jid: string, group: RegisteredGroup): void {
       `Invalid container config for group "${jid}": ${parsedContainerConfig.error}`,
     );
   }
+  // A row with target_main_jid is a channel binding: it routes messages to
+  // another workspace and never runs an agent of its own, so its execution
+  // fields describe nothing. Code that resolves a workspace root by scanning
+  // every row sharing a folder would nonetheless pick this one up and hand out
+  // a root belonging to no agent. Refuse the write rather than store a value
+  // that is meaningless where it sits and harmful where it is read.
+  if (
+    group.target_main_jid &&
+    group.executionMode === 'host' &&
+    group.customCwd?.trim()
+  ) {
+    throw new Error(
+      `Refusing to set custom_cwd on channel binding "${jid}": it delegates to ` +
+        `${group.target_main_jid}, whose workspace owns the working directory. ` +
+        `Set custom_cwd on that workspace instead.`,
+    );
+  }
 
   db.transaction(() => {
     const existing = getRegisteredGroup(jid);
@@ -11175,6 +11192,27 @@ export function getJidsByFolder(folder: string): string[] {
     .prepare('SELECT jid FROM registered_groups WHERE folder = ?')
     .all(folder) as Array<{ jid: string }>;
   return rows.map((r) => r.jid);
+}
+
+/**
+ * The row that owns a folder — the workspace whose working directory it is.
+ *
+ * A folder is not one workspace's private name: channel bindings are stored
+ * carrying the folder they were created under while routing elsewhere through
+ * target_main_jid, so scanning every row that shares a folder mixes the owning
+ * workspace with bindings whose execution fields describe nothing. Ask for the
+ * owner instead of taking the first row that looks like one.
+ */
+export function getFolderOwnerGroup(folder: string): RegisteredGroup | undefined {
+  const row = db
+    .prepare(
+      `SELECT jid FROM registered_groups
+        WHERE folder = ? AND target_main_jid IS NULL AND target_agent_id IS NULL
+        ORDER BY is_home DESC, added_at ASC
+        LIMIT 1`,
+    )
+    .get(folder) as { jid: string } | undefined;
+  return row ? getRegisteredGroup(row.jid) : undefined;
 }
 
 /** Check if any registered group uses container execution mode (efficient targeted query). */
