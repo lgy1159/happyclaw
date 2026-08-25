@@ -2266,8 +2266,42 @@ function resolveEffectiveGroup(group: RegisteredGroup): {
   // If the group already has an explicit binding, keep it — do NOT overwrite it by searching for is_home
   // This fixes the bug where binding an IM group to a non-home workspace would lose the binding on restart
   if (group.target_agent_id || group.target_main_jid) {
-    // Still inherit runtime properties (executionMode/customCwd/created_by) from home sibling
+    // Inherit runtime properties from the workspace this row is bound to.
+    //
+    // This used to inherit them from whichever sibling row shared this row's
+    // `folder` and carried is_home. For a channel binding those are two
+    // different workspaces: resolveEffectiveFolder() follows target_main_jid to
+    // the bound workspace's directory, while this took executionMode/customCwd
+    // from Home. Five of the six bindings on this deployment are bound
+    // elsewhere, so every one of them was being handed Home's working
+    // directory to run in while its files lived in its own folder. Nothing
+    // failed only because Home has no custom_cwd, which made
+    // `sibling.customCwd || group.customCwd` collapse to the default root on
+    // both sides — one Home setting away from every bound group running in the
+    // wrong directory.
     if (!group.is_home) {
+      const boundJid = group.target_main_jid;
+      const bound = boundJid
+        ? (registeredGroups[boundJid] ?? getRegisteredGroup(boundJid))
+        : undefined;
+      if (bound && !registeredGroups[boundJid!]) {
+        registeredGroups[boundJid!] = bound;
+      }
+      if (bound) {
+        return {
+          effectiveGroup: {
+            ...group,
+            executionMode: bound.executionMode,
+            customCwd: bound.customCwd || group.customCwd,
+            created_by: group.created_by || bound.created_by,
+            is_home: !!bound.is_home,
+          },
+          isHome: !!bound.is_home,
+        };
+      }
+      // A target_agent_id binding, or a target_main_jid whose workspace row is
+      // missing: fall back to the home sibling as before rather than leaving
+      // the row with no runtime properties at all.
       const siblingJids = getJidsByFolder(group.folder);
       for (const jid of siblingJids) {
         const sibling = registeredGroups[jid] ?? getRegisteredGroup(jid);
