@@ -204,6 +204,12 @@ import {
   setMessageFollowUp,
   updateQueuedFollowUpContent,
 } from './db.js';
+import type { WorkspaceRootKind } from './db.js';
+import {
+  relativeToWorkspaceRoot as relativeToWorkspaceRootPure,
+  resolvePersistedWorkspacePath,
+  type WorkspaceRoot,
+} from './workspace-roots.js';
 import {
   createWorkspaceMemory,
   forgetWorkspaceMemory,
@@ -2620,36 +2626,52 @@ function extractFeishuCardText(text: string): string | null {
  * Keyed by folder rather than by group entry because that is all the callers
  * have; the execution mode lives on the registered_groups rows sharing it.
  */
-function resolveWorkspaceImageRoots(groupFolder: string): string[] {
-  const roots = [path.resolve(GROUPS_DIR, groupFolder)];
+function resolveWorkspaceImageRoots(
+  groupFolder: string,
+): WorkspaceRoot[] {
+  const roots: WorkspaceRoot[] = [
+    { kind: 'state', path: path.resolve(GROUPS_DIR, groupFolder) },
+  ];
   for (const jid of getJidsByFolder(groupFolder)) {
     // Authoritative DB row, not the registeredGroups cache: execution_mode and
     // custom_cwd are fill-once in that cache, so a cached row can disagree.
     const entry = getRegisteredGroup(jid);
     if (!entry || entry.executionMode !== 'host') continue;
     const root = resolveIpcWorkspaceRoot(groupFolder, entry);
-    if (!roots.includes(root)) roots.push(root);
+    if (!roots.some((candidate) => candidate.path === root)) {
+      roots.push({ kind: 'execution', path: root });
+    }
   }
   return roots;
 }
 
 /**
- * Express an absolute in-workspace path relative to the root that contains it.
+ * The root an agent's own relative path is expressed against — its cwd.
  *
- * Persisted outbox payloads store a workspace-relative path and replay
- * re-resolves it. Relativising against GROUPS_DIR unconditionally turned a
- * custom_cwd file into a `../../..` escape string, which replay then rejected
- * as leaving the workspace — so the retry of an already-successful delivery
- * failed permanently. Pick the root the file actually lives under.
+ * Used where the agent hands over a relative path and no absolute one was
+ * resolved, so `relativeToWorkspaceRoot` has nothing to inspect. Naming the
+ * agent's own root is exact by construction: that is what the path was
+ * written relative to.
  */
-function relativeToWorkspaceRoot(groupFolder: string, absPath: string): string {
-  const roots = resolveWorkspaceImageRoots(groupFolder);
-  for (const root of roots) {
-    if (absPath === root || absPath.startsWith(root + path.sep)) {
-      return path.relative(root, absPath);
-    }
-  }
-  return path.relative(roots[0]!, absPath);
+function agentWorkspaceRootKind(
+  groupFolder: string,
+  entry: RegisteredGroup | undefined,
+): WorkspaceRootKind {
+  return resolveIpcWorkspaceRoot(groupFolder, entry) ===
+    path.resolve(GROUPS_DIR, groupFolder)
+    ? 'state'
+    : 'execution';
+}
+
+/** Bind the shared root helper to this folder's configured roots. */
+function relativeToWorkspaceRoot(
+  groupFolder: string,
+  absPath: string,
+): { filePath: string; rootKind: WorkspaceRootKind } {
+  return relativeToWorkspaceRootPure(
+    resolveWorkspaceImageRoots(groupFolder),
+    absPath,
+  );
 }
 
 /** Send a message to an IM channel with automatic fail-count tracking and auto-unbind. */
@@ -2696,7 +2718,7 @@ function extractLocalImImagePaths(
   for (const candidate of candidates) {
     if (!RELATIVE_IMAGE_EXTENSIONS.has(path.extname(candidate).toLowerCase()))
       continue;
-    for (const workspaceRoot of workspaceRoots) {
+    for (const { path: workspaceRoot } of workspaceRoots) {
       const resolved = path.resolve(workspaceRoot, candidate);
       if (
         resolved !== workspaceRoot &&
@@ -10992,10 +11014,7 @@ function startIpcWatcher(): void {
                             kind: 'im_image',
                             targetJid,
                             workspaceFolder: sourceGroup,
-                            filePath: relativeToWorkspaceRoot(
-                              sourceGroup,
-                              imagePath,
-                            ),
+                            ...relativeToWorkspaceRoot(sourceGroup, imagePath),
                             mimeType,
                             fileName,
                           },
@@ -11043,7 +11062,7 @@ function startIpcWatcher(): void {
                               targetChannel: channel,
                               ownerId: sourceGroupEntry.created_by,
                               workspaceFolder: sourceGroup,
-                              filePath: relativeToWorkspaceRoot(
+                              ...relativeToWorkspaceRoot(
                                 sourceGroup,
                                 imagePath,
                               ),
@@ -11502,6 +11521,12 @@ function startIpcWatcher(): void {
                     const attempts: TaskNotificationDeliveryAttempt[] = [];
                     const relativeImagePath =
                       typeof data.filePath === 'string' ? data.filePath : '';
+                    // The agent wrote this path relative to its own cwd, so
+                    // that is the root a retry must resolve it against.
+                    const relativeImageRootKind = agentWorkspaceRootKind(
+                      sourceGroup,
+                      sourceGroupEntry,
+                    );
                     const imageAttempt = (
                       targetJid: string,
                     ): TaskNotificationDeliveryAttempt => ({
@@ -11511,6 +11536,7 @@ function startIpcWatcher(): void {
                         targetJid,
                         workspaceFolder: sourceGroup,
                         filePath: relativeImagePath,
+                        workspaceRootKind: relativeImageRootKind,
                         mimeType,
                         caption,
                         fileName,
@@ -11536,6 +11562,7 @@ function startIpcWatcher(): void {
                           ownerId: sourceGroupEntry!.created_by!,
                           workspaceFolder: sourceGroup,
                           filePath: relativeImagePath,
+                          workspaceRootKind: relativeImageRootKind,
                           mimeType,
                           caption,
                           fileName,
@@ -14234,6 +14261,10 @@ async function processTaskIpc(
               break;
             }
             const imFileName = data.fileName || path.basename(resolvedPath);
+            const sendFileRootRelative = relativeToWorkspaceRoot(
+              sourceGroup,
+              resolvedPath,
+            );
             if (
               fileRoutingDecision.mode !== 'none' &&
               sourceGroupEntry?.created_by
@@ -14250,7 +14281,11 @@ async function processTaskIpc(
                     kind: 'im_file' as const,
                     targetJid,
                     workspaceFolder: sourceGroup,
-                    filePath: data.filePath!,
+                    // Derived from the path actually being sent, not the raw
+                    // request string: resolvedPath may be the downloads
+                    // fallback rather than what the agent typed, and a retry
+                    // has to address the same file the first delivery did.
+                    ...sendFileRootRelative,
                     fileName: imFileName,
                   },
                   deliver: () =>
@@ -14264,7 +14299,7 @@ async function processTaskIpc(
                     targetChannel: channel,
                     ownerId: sourceGroupEntry.created_by,
                     workspaceFolder: sourceGroup,
-                    filePath: data.filePath,
+                    ...sendFileRootRelative,
                     fileName: imFileName,
                   },
                   deliver: async () => false,
@@ -22025,33 +22060,22 @@ async function main(): Promise<void> {
           // delivered fine the first time. Try each legitimate root and keep
           // the containment check per-root, so a path may not escape the root
           // it was matched against.
-          const workspaceRoots = resolveWorkspaceImageRoots(
-            payload.workspaceFolder,
+          // Resolve against the root the payload was persisted from, and only
+          // that one. Trying both roots and keeping whichever happened to hold
+          // a file by that name made a retry deliverable but not necessarily
+          // correct: with the same relative name present under both roots, the
+          // first delivery sent one file and the retry sent the other, with
+          // every containment check passing.
+          //
+          // Payloads written before the root was recorded default to the state
+          // root, which is what replay resolved against before host mode
+          // existed.
+          const resolvedPath = resolvePersistedWorkspacePath(
+            resolveWorkspaceImageRoots(payload.workspaceFolder),
+            payload.workspaceRootKind,
+            payload.filePath,
+            isRealpathInside,
           );
-          let resolvedPath: string | null = null;
-          let lexicallyContained = false;
-          for (const workspaceRoot of workspaceRoots) {
-            const candidate = path.resolve(workspaceRoot, payload.filePath);
-            if (
-              candidate !== workspaceRoot &&
-              !candidate.startsWith(`${workspaceRoot}${path.sep}`)
-            ) {
-              continue;
-            }
-            lexicallyContained = true;
-            // Also rejects a path that does not exist under this root, so an
-            // ambiguous relative path falls through to the root that has it.
-            if (!isRealpathInside(candidate, workspaceRoot)) continue;
-            resolvedPath = candidate;
-            break;
-          }
-          if (!resolvedPath) {
-            throw new Error(
-              lexicallyContained
-                ? 'Persisted notification file is unavailable'
-                : 'Persisted notification path left its workspace',
-            );
-          }
           if (
             payload.kind === 'im_image' ||
             payload.kind === 'im_channel_image'

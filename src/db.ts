@@ -6431,11 +6431,25 @@ export interface TaskRunImMessageNotificationPayload {
   localImagePaths: string[];
 }
 
+/**
+ * Which of a workspace's two roots a persisted relative path belongs to.
+ *
+ * `state` is GROUPS_DIR/<folder> -- downloads, IPC, logs, session state, and
+ * the whole workspace for a non-host group. `execution` is a host group's
+ * custom_cwd. They are different directories, and a relative path alone does
+ * not say which one it came from, so a retry could resolve it under the other
+ * root and deliver a same-named but different file. Persist the root with the
+ * path and replay resolves against that root only.
+ */
+export type WorkspaceRootKind = 'state' | 'execution';
+
 export interface TaskRunImImageNotificationPayload {
   kind: 'im_image';
   targetJid: string;
   workspaceFolder: string;
   filePath: string;
+  /** Absent on payloads persisted before root identity was recorded. */
+  workspaceRootKind?: WorkspaceRootKind;
   mimeType: string;
   caption?: string;
   fileName?: string;
@@ -6446,6 +6460,8 @@ export interface TaskRunImFileNotificationPayload {
   targetJid: string;
   workspaceFolder: string;
   filePath: string;
+  /** Absent on payloads persisted before root identity was recorded. */
+  workspaceRootKind?: WorkspaceRootKind;
   fileName: string;
 }
 
@@ -6464,6 +6480,8 @@ export interface TaskRunImChannelMessageNotificationPayload extends TaskRunImCha
 export interface TaskRunImChannelImageNotificationPayload extends TaskRunImChannelNotificationBase {
   kind: 'im_channel_image';
   filePath: string;
+  /** Absent on payloads persisted before root identity was recorded. */
+  workspaceRootKind?: WorkspaceRootKind;
   mimeType: string;
   caption?: string;
   fileName?: string;
@@ -6472,6 +6490,8 @@ export interface TaskRunImChannelImageNotificationPayload extends TaskRunImChann
 export interface TaskRunImChannelFileNotificationPayload extends TaskRunImChannelNotificationBase {
   kind: 'im_channel_file';
   filePath: string;
+  /** Absent on payloads persisted before root identity was recorded. */
+  workspaceRootKind?: WorkspaceRootKind;
   fileName: string;
 }
 
