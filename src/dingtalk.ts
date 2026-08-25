@@ -364,7 +364,10 @@ async function buildFileContentBlock(params: {
   prefixLabel: string; // e.g. "引用文件" or "文件"
 }): Promise<string> {
   const { fileName, savedRelPath, groupFolder, prefixLabel } = params;
-  const absPath = path.join(GROUPS_DIR, groupFolder, savedRelPath);
+  // resolve, not join: saveDownloadedFile hands back an absolute path for a
+  // host workspace whose cwd is not the state root, and join would splice that
+  // onto the state root instead of using it.
+  const absPath = path.resolve(GROUPS_DIR, groupFolder, savedRelPath);
   const extracted = await extractFileText(absPath);
   const safeName = sanitizeFileName(fileName);
 

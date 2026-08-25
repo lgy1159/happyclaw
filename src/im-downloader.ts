@@ -1,6 +1,35 @@
 import fs from 'fs';
 import path from 'path';
 import { GROUPS_DIR, MAX_FILE_SIZE } from './config.js';
+import { getJidsByFolder, getRegisteredGroup } from './db.js';
+import {
+  agentVisibleAttachmentPath,
+  resolveExecutionRoot,
+} from './workspace-roots.js';
+
+/**
+ * The execution settings for a folder, from whichever registered group owns
+ * it. A folder is shared by a workspace and its channel rows; they agree on
+ * execution mode, so the first row carrying a host custom_cwd decides.
+ */
+function resolveGroupExecution(
+  groupFolder: string,
+): { executionMode?: string | null; customCwd?: string | null } | undefined {
+  try {
+    for (const jid of getJidsByFolder(groupFolder)) {
+      const entry = getRegisteredGroup(jid);
+      if (entry?.executionMode === 'host' && entry.customCwd?.trim()) {
+        return entry;
+      }
+    }
+  } catch {
+    // The file is already written; this lookup only decides how to name it.
+    // Failing the whole download because the registry was unreadable would
+    // trade a reachable-path problem for a lost attachment. Fall back to the
+    // state-relative form, which is what every workspace used before.
+  }
+  return undefined;
+}
 
 // MAX_FILE_SIZE 统一由 config.ts 定义（可通过 MAX_FILE_SIZE_MB 环境变量配置），
 // 此处 re-export 保持既有 import 路径不变。IM 渠道收文件与 Web 上传共用此上限。
@@ -143,7 +172,14 @@ export async function saveDownloadedFile(
     try { fs.closeSync(fd); } catch { /* ignore */ }
   }
 
-  // 返回相对于群组工作区根目录的路径
   const groupRoot = path.join(GROUPS_DIR, groupFolder);
-  return path.relative(groupRoot, absPath).replace(/\\/g, '/');
+  // The returned path is embedded in the agent prompt as `[图片: …]` /
+  // `[文件: …]`, so it has to be openable from the agent's own cwd. For a
+  // host-mode workspace with a custom_cwd that is not this directory, which
+  // is why a relative form is not always enough.
+  return agentVisibleAttachmentPath(
+    groupRoot,
+    resolveExecutionRoot(groupRoot, resolveGroupExecution(groupFolder)),
+    absPath,
+  );
 }

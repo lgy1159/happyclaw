@@ -207,6 +207,7 @@ import {
 import type { WorkspaceRootKind } from './db.js';
 import {
   relativeToWorkspaceRoot as relativeToWorkspaceRootPure,
+  resolveExecutionRoot,
   resolvePersistedWorkspacePath,
   type WorkspaceRoot,
 } from './workspace-roots.js';
@@ -2069,22 +2070,10 @@ function resolveIpcWorkspaceRoot(
   sourceGroup: string,
   sourceGroupEntry: RegisteredGroup | undefined,
 ): string {
-  const defaultRoot = path.join(GROUPS_DIR, sourceGroup);
-  const customCwd = sourceGroupEntry?.customCwd?.trim();
-  if (
-    sourceGroupEntry?.executionMode !== 'host' ||
-    !customCwd ||
-    !path.isAbsolute(customCwd)
-  ) {
-    return defaultRoot;
-  }
-  try {
-    // container-runner realpaths the cwd before handing it to the runner, so
-    // a symlinked project dir must resolve identically on both sides.
-    return fs.realpathSync(customCwd);
-  } catch {
-    return defaultRoot;
-  }
+  return resolveExecutionRoot(
+    path.join(GROUPS_DIR, sourceGroup),
+    sourceGroupEntry,
+  );
 }
 
 /**

@@ -1,8 +1,12 @@
 import { describe, expect, test } from 'vitest';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import {
   PersistedWorkspacePathError,
+  agentVisibleAttachmentPath,
   relativeToWorkspaceRoot,
+  resolveExecutionRoot,
   resolvePersistedWorkspacePath,
   type WorkspaceRoot,
 } from '../src/workspace-roots.js';
@@ -108,5 +112,66 @@ describe('workspace root identity', () => {
         () => true,
       ),
     ).toThrowError(/left its workspace/);
+  });
+});
+
+describe('execution root', () => {
+  test('a non-host group works out of the state root', () => {
+    expect(
+      resolveExecutionRoot(STATE, { executionMode: 'container', customCwd: EXEC }),
+    ).toBe(STATE);
+  });
+
+  test('a host group with no custom_cwd works out of the state root', () => {
+    expect(resolveExecutionRoot(STATE, { executionMode: 'host' })).toBe(STATE);
+  });
+
+  test('a relative custom_cwd is refused rather than resolved', () => {
+    expect(
+      resolveExecutionRoot(STATE, { executionMode: 'host', customCwd: 'project' }),
+    ).toBe(STATE);
+  });
+
+  test('an unreadable custom_cwd falls back to the state root', () => {
+    expect(
+      resolveExecutionRoot(STATE, {
+        executionMode: 'host',
+        customCwd: '/nonexistent-custom-cwd-for-test',
+      }),
+    ).toBe(STATE);
+  });
+
+  test('a host custom_cwd is resolved through symlinks', () => {
+    // container-runner realpaths the cwd, so both sides must agree on the
+    // target of a symlinked project directory.
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'hcw-roots-'));
+    const real = path.join(base, 'real-project');
+    const link = path.join(base, 'linked-project');
+    fs.mkdirSync(real);
+    fs.symlinkSync(real, link);
+    try {
+      expect(
+        resolveExecutionRoot(STATE, { executionMode: 'host', customCwd: link }),
+      ).toBe(fs.realpathSync(real));
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('inbound attachment path', () => {
+  const download = `${STATE}/downloads/feishu/2026-08-25/report.pdf`;
+
+  test('stays relative when the agent already works out of the state root', () => {
+    expect(agentVisibleAttachmentPath(STATE, STATE, download)).toBe(
+      'downloads/feishu/2026-08-25/report.pdf',
+    );
+  });
+
+  test('becomes absolute when the agent works elsewhere', () => {
+    // The regression: downloads land under the state root whatever the
+    // execution mode, so a host agent whose cwd is custom_cwd cannot open the
+    // state-relative form -- the file exists and is unreachable.
+    expect(agentVisibleAttachmentPath(STATE, EXEC, download)).toBe(download);
   });
 });

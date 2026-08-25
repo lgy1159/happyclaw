@@ -1,5 +1,61 @@
+import fs from 'fs';
 import path from 'path';
 import type { WorkspaceRootKind } from './db.js';
+
+/**
+ * The directory an agent for this group actually works out of.
+ *
+ * Must mirror how container-runner derives the runner cwd: a host-mode agent
+ * works out of its custom_cwd, everything else out of the state root. Keeping
+ * one implementation matters more than it looks — the roots being decided
+ * independently in each module is how paths ended up anchored to the wrong
+ * one in the first place.
+ */
+export function resolveExecutionRoot(
+  stateRoot: string,
+  group: { executionMode?: string | null; customCwd?: string | null } | undefined,
+): string {
+  const customCwd = group?.customCwd?.trim();
+  if (
+    group?.executionMode !== 'host' ||
+    !customCwd ||
+    !path.isAbsolute(customCwd)
+  ) {
+    return stateRoot;
+  }
+  try {
+    // container-runner realpaths the cwd before handing it to the runner, so
+    // a symlinked project dir must resolve identically on both sides.
+    return fs.realpathSync(customCwd);
+  } catch {
+    return stateRoot;
+  }
+}
+
+/**
+ * How an inbound attachment should be named so the agent can open it.
+ *
+ * Downloads always land under the state root, whatever the execution mode.
+ * That is deliberate — inbound files are workspace state, not project content,
+ * and writing them into a user's project directory is not acceptable. But a
+ * host-mode agent's cwd is its custom_cwd, so the state-relative path that
+ * goes into the message text (`[文件: downloads/...]`) resolves to nothing
+ * there: the file exists and the agent cannot reach it.
+ *
+ * When the two roots coincide (container and default host workspaces) the
+ * relative form is already openable and stays, so nothing about those
+ * messages changes.
+ */
+export function agentVisibleAttachmentPath(
+  stateRoot: string,
+  executionRoot: string,
+  absPath: string,
+): string {
+  if (path.resolve(executionRoot) === path.resolve(stateRoot)) {
+    return path.relative(stateRoot, absPath).replace(/\\/g, '/');
+  }
+  return absPath;
+}
 
 /**
  * A workspace has two roots and they are not interchangeable.
