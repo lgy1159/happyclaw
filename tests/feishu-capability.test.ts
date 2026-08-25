@@ -432,26 +432,4 @@ describe('Feishu Capability Broker executor', () => {
       }),
     ).rejects.toThrow('not broker-allowlisted');
   });
-
-  it('reads im metadata but refuses to send through the generic broker', async () => {
-    const client = mockClient();
-    client.request.mockResolvedValue({ code: 0, data: { items: [] } });
-
-    await executeFeishuCapability(client, context(), {
-      operation: 'api_request',
-      params: { method: 'GET', path: '/open-apis/im/v1/chats' },
-    });
-    expect(client.request).toHaveBeenCalledWith(
-      expect.objectContaining({ method: 'GET', url: '/open-apis/im/v1/chats' }),
-    );
-
-    // Sending must stay on the dedicated capabilities, which are bound to the
-    // active turn's target instead of accepting an arbitrary chat id.
-    await expect(
-      executeFeishuCapability(client, context(), {
-        operation: 'api_request',
-        params: { method: 'POST', path: '/open-apis/im/v1/messages' },
-      }),
-    ).rejects.toThrow('not broker-allowlisted');
-  });
 });

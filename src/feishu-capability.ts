@@ -106,16 +106,6 @@ const GENERIC_API_PREFIXES: ReadonlyArray<{
     prefix: '/open-apis/contact/',
     methods: new Set(['GET']),
   },
-  // Read-only. Chat and message metadata lookups are routine, and rejecting
-  // them here reads to the caller as a missing Feishu scope rather than a
-  // HappyClaw policy decision. Writes stay off this list on purpose: a
-  // `POST /open-apis/im/v1/messages` would address any chat id directly and so
-  // bypass the rule that outbound delivery targets the active turn's
-  // ChannelTurnContext. Sending goes through the dedicated capabilities.
-  {
-    prefix: '/open-apis/im/',
-    methods: new Set(['GET']),
-  },
 ];
 
 function record(value: unknown): Record<string, unknown> {
