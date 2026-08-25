@@ -1596,6 +1596,11 @@ async function runQueryAttempt(
   newSessionId?: string;
   lastAssistantUuid?: string;
   closedDuringQuery: boolean;
+  /** Which sentinel actually ended the query. `_drain` also sets
+   * closedDuringQuery, so the exit log used to report every drain as a
+   * `_close` — that mislabel sent two investigations after the wrong sentinel
+   * before the real gate defect was found. */
+  closedDuringQueryReason?: 'close' | 'drain';
   contextOverflow?: boolean;
   unrecoverableTranscriptError?: boolean;
   interruptedDuringQuery: boolean;
@@ -1845,6 +1850,7 @@ async function runQueryAttempt(
   // Poll IPC for follow-up messages and _close/_interrupt sentinel during the query
   let ipcPolling = true;
   let closedDuringQuery = false;
+  let closedDuringQueryReason: 'close' | 'drain' | undefined;
   let interruptedDuringQuery = false;
   let cancelledIpcReceipts: IpcDeliveryReceipt[] = [];
   let suppressOutputAfterInterrupt = false;
@@ -1982,6 +1988,7 @@ async function runQueryAttempt(
       log('Close sentinel detected during query, ending stream');
       cancelBackgroundResultCompletion();
       closedDuringQuery = true;
+      closedDuringQueryReason = 'close';
       emitResultUsage({}, containerInput.turnId || generateTurnId());
       interruptQueryForShutdown('Close sentinel detected during query');
       stream.end();
@@ -2023,10 +2030,32 @@ async function runQueryAttempt(
     // _drain: finish current query then exit. Once a result has been received,
     // the query is logically done but the MessageStream keeps the SDK alive.
     // Treat drain as close at this point to release the container.
-    if (resultCount > 0 && shouldDrain()) {
+    //
+    // `resultCount` counts results for the whole query lifetime and is never
+    // reset, but the question this gate has to answer is about the input turn
+    // that is running *now*. When a follow-up message is piped into a live
+    // query it starts a new turn while resultCount still carries the previous
+    // turn's >= 1, so the gate read as "logically done" during active
+    // generation — and the drain the host writes for that very follow-up
+    // interrupted the answer it had just asked for. `hasPendingTurns` is the
+    // authoritative in-flight signal (its contract: keep the stream alive
+    // until it reaches zero) and the post-result timeout below already
+    // honours it; only this path did not.
+    //
+    // shouldDrain() stays last on purpose: it consumes the sentinel, so it may
+    // only run once we are actually willing to act on it. Left unconsumed, the
+    // sentinel stays on disk and is picked up by waitForIpcMessage() as soon
+    // as the query goes idle, so the lane is still released — after the
+    // current answer rather than instead of it.
+    if (
+      resultCount > 0 &&
+      !ipcDeliveryTracker.hasPendingTurns &&
+      shouldDrain()
+    ) {
       log('Drain sentinel detected after query result, ending stream');
       cancelBackgroundResultCompletion();
       closedDuringQuery = true;
+      closedDuringQueryReason = 'drain';
       interruptQueryForShutdown('Drain sentinel detected after query result');
       stream.end();
       ipcPolling = false;
@@ -3543,6 +3572,7 @@ async function runQueryAttempt(
       newSessionId,
       lastAssistantUuid,
       closedDuringQuery,
+      closedDuringQueryReason,
       interruptedDuringQuery,
       cancelledIpcReceipts,
       pipedMessagesDuringQuery,
@@ -3567,6 +3597,7 @@ async function runQueryAttempt(
         newSessionId,
         lastAssistantUuid,
         closedDuringQuery,
+        closedDuringQueryReason,
         interruptedDuringQuery,
         cancelledIpcReceipts,
         pipedMessagesDuringQuery,
@@ -4164,7 +4195,9 @@ async function main(): Promise<void> {
       // Don't emit a session-update marker (it would reset the host's
       // idle timer and cause a 30-min delay before the next _close).
       if (queryResult.closedDuringQuery) {
-        log('Close sentinel consumed during query, exiting');
+        log(
+          `${queryResult.closedDuringQueryReason === 'drain' ? 'Drain' : 'Close'} sentinel consumed during query, exiting`,
+        );
         // Notify host that this exit was due to _close, not a normal completion.
         // Without this marker the host treats the exit as silent success and
         // commits the message cursor, causing the in-flight IM message to be
