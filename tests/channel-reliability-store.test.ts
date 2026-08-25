@@ -517,6 +517,77 @@ describe('durable channel turn runs', () => {
     ).toThrow('interrupt reason is required');
   });
 
+  test('tolerates reply-anchor drift but still rejects a cross-chat reuse', () => {
+    // A session's sticky owner follows the current message, so the same
+    // logical turn can be re-derived with a different `#thread:`/`#root:`
+    // fragment. That used to throw on every attempt, and because the throw
+    // preempts the terminal checks in ChannelTurnRuntime.start, one
+    // interrupted turn bricked its whole workspace queue permanently.
+    const anchored = reliability.createChannelTurnRun({
+      ...route,
+      sourceJid: 'feishu:bot-primary:chat-drift',
+      chatId: 'chat-drift',
+      rootId: null,
+      threadId: null,
+      idempotencyKey: 'turn:anchor-drift',
+      now: '2026-07-23T00:59:10.000Z',
+    });
+    expect(anchored.created).toBe(true);
+
+    const drifted = reliability.createChannelTurnRun({
+      ...route,
+      sourceJid:
+        'feishu:bot-primary:chat-drift#thread:thread-9#root:root-9',
+      chatId: 'chat-drift',
+      rootId: 'root-9',
+      threadId: 'thread-9',
+      idempotencyKey: 'turn:anchor-drift',
+      now: '2026-07-23T00:59:11.000Z',
+    });
+    expect(drifted.created).toBe(false);
+    expect(drifted.run.id).toBe(anchored.run.id);
+    // A never-claimed run adopts the current anchor so the reply lands in the
+    // thread the user is actually looking at.
+    expect(drifted.run).toMatchObject({
+      sourceJid: 'feishu:bot-primary:chat-drift#thread:thread-9#root:root-9',
+      rootId: 'root-9',
+      threadId: 'thread-9',
+    });
+
+    // A different conversation reusing the same key is still a real conflict.
+    expect(() =>
+      reliability.createChannelTurnRun({
+        ...route,
+        sourceJid: 'feishu:bot-primary:chat-other',
+        chatId: 'chat-other',
+        idempotencyKey: 'turn:anchor-drift',
+        now: '2026-07-23T00:59:12.000Z',
+      }),
+    ).toThrow('Turn idempotency conflict');
+
+    // Once the run holds a lease its anchor is frozen: in-flight outbox
+    // fencing must keep pointing at the target the delivery started against.
+    const claimed = reliability.claimChannelTurnRunById(
+      anchored.run.id,
+      'drift-worker',
+      1_000,
+      '2026-07-23T00:59:13.000Z',
+    )!;
+    const afterClaim = reliability.createChannelTurnRun({
+      ...route,
+      sourceJid: 'feishu:bot-primary:chat-drift#thread:thread-42',
+      chatId: 'chat-drift',
+      rootId: null,
+      threadId: 'thread-42',
+      idempotencyKey: 'turn:anchor-drift',
+      now: '2026-07-23T00:59:13.200Z',
+    });
+    expect(afterClaim.run.threadId).toBe('thread-9');
+    reliability.completeChannelTurnRun(claimed, {
+      now: '2026-07-23T00:59:13.400Z',
+    });
+  });
+
   test('claims an explicitly selected run without stealing another session', () => {
     const first = reliability.createChannelTurnRun({
       ...route,

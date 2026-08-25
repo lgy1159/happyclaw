@@ -1109,14 +1109,50 @@ export function createChannelTurnRun(input: CreateChannelTurnRunInput): {
       throw new Error(`Could not resolve duplicate turn: ${idempotencyKey}`);
     }
     const run = mapTurn(row);
+    // Conversation identity — provider, account and chat — is what must stay
+    // stable for one logical turn. The reply anchor *inside* a conversation is
+    // deliberately mutable: a session's sticky owner follows the current
+    // message, so re-deriving the same turn can legitimately yield a different
+    // `#thread:`/`#root:` fragment in `source_jid`. Treating that drift as a
+    // conflict threw on every attempt, and because the throw happens before
+    // the terminal/manual-reconciliation checks in ChannelTurnRuntime.start,
+    // one interrupted turn bricked its whole workspace queue forever.
+    const conversationDrifted =
+      run.chatId && route.chatId
+        ? run.chatId !== route.chatId
+        : run.sourceJid !== route.sourceJid;
     if (
       inserted.changes === 0 &&
       (run.idempotencyKey !== idempotencyKey ||
         run.provider !== route.provider ||
         run.accountId !== route.accountId ||
-        run.sourceJid !== route.sourceJid)
+        conversationDrifted)
     ) {
       throw new Error(`Turn idempotency conflict: ${idempotencyKey}`);
+    }
+    // A never-claimed run has delivered nothing, so adopting the current anchor
+    // is safe and keeps the reply in the thread the user is actually looking
+    // at. A run that already holds (or held) a lease keeps its original anchor
+    // so in-flight outbox fencing stays consistent.
+    if (
+      inserted.changes === 0 &&
+      run.status === 'queued' &&
+      run.leaseOwner === null &&
+      (run.sourceJid !== route.sourceJid ||
+        run.rootId !== route.rootId ||
+        run.threadId !== route.threadId)
+    ) {
+      connection
+        .prepare(
+          `UPDATE turn_runs
+             SET source_jid = ?, root_id = ?, thread_id = ?, updated_at = ?
+           WHERE id = ? AND status = 'queued' AND lease_owner IS NULL`,
+        )
+        .run(route.sourceJid, route.rootId, route.threadId, now, run.id);
+      const refreshed = connection
+        .prepare('SELECT * FROM turn_runs WHERE id = ?')
+        .get(run.id) as TurnRow | undefined;
+      if (refreshed) return { created: false, run: mapTurn(refreshed) };
     }
     return { created: inserted.changes === 1, run };
   })();
