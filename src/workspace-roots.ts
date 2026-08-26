@@ -80,38 +80,11 @@ export function isLexicallyInside(absPath: string, root: string): boolean {
   return absPath === root || absPath.startsWith(root + path.sep);
 }
 
-/**
- * Express an absolute path relative to whichever root contains it, and report
- * that root. Falls back to the first root so a caller always gets a usable
- * pair; the fallback keeps the historical behaviour for paths that belong to
- * neither root, which containment checks reject later anyway.
- */
-export function relativeToWorkspaceRoot(
-  roots: readonly WorkspaceRoot[],
-  absPath: string,
-): { filePath: string; rootKind: WorkspaceRootKind } {
-  for (const root of roots) {
-    if (isLexicallyInside(absPath, root.path)) {
-      return {
-        filePath: path.relative(root.path, absPath),
-        rootKind: root.kind,
-      };
-    }
-  }
-  const fallback = roots[0];
-  if (!fallback) {
-    throw new Error('Workspace has no roots');
-  }
-  return {
-    filePath: path.relative(fallback.path, absPath),
-    rootKind: fallback.kind,
-  };
-}
-
 export type PersistedPathFailure =
   | 'root_not_configured'
   | 'left_workspace'
-  | 'unavailable';
+  | 'unavailable'
+  | 'unrooted';
 
 export class PersistedWorkspacePathError extends Error {
   constructor(
@@ -121,6 +94,35 @@ export class PersistedWorkspacePathError extends Error {
     super(message);
     this.name = 'PersistedWorkspacePathError';
   }
+}
+
+/**
+ * Express an absolute path relative to whichever root contains it, and report
+ * that root. Falls back to the first root so a caller always gets a usable
+ * pair; the fallback keeps the historical behaviour for paths that belong to
+ * neither root, which containment checks reject later anyway.
+ */
+export function relativeToWorkspaceRoot(
+  roots: readonly WorkspaceRoot[],
+  absPath: string,
+): { filePath: string; workspaceRootKind: WorkspaceRootKind } {
+  for (const root of roots) {
+    if (isLexicallyInside(absPath, root.path)) {
+      return {
+        filePath: path.relative(root.path, absPath),
+        workspaceRootKind: root.kind,
+      };
+    }
+  }
+  // No fallback root. Relativising against roots[0] regardless produced a
+  // `../../..` escape string carrying a root label that was known to be wrong
+  // at the moment it was written, which replay then rejected as leaving the
+  // workspace -- turning a producer-side bug into a permanent delivery failure
+  // with a misleading cause. Refuse to mint an identity we cannot vouch for.
+  throw new PersistedWorkspacePathError(
+    'unrooted',
+    `Path is not inside any root of this workspace: ${absPath}`,
+  );
 }
 
 /**

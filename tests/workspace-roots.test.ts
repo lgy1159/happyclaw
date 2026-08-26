@@ -33,7 +33,7 @@ describe('workspace root identity', () => {
   test('records the execution root for a file the agent produced', () => {
     expect(relativeToWorkspaceRoot(ROOTS, `${EXEC}/report.pdf`)).toEqual({
       filePath: 'report.pdf',
-      rootKind: 'execution',
+      workspaceRootKind: 'execution',
     });
   });
 
@@ -42,7 +42,7 @@ describe('workspace root identity', () => {
       relativeToWorkspaceRoot(ROOTS, `${STATE}/downloads/feishu/a.jpg`),
     ).toEqual({
       filePath: path.join('downloads', 'feishu', 'a.jpg'),
-      rootKind: 'state',
+      workspaceRootKind: 'state',
     });
   });
 
@@ -54,8 +54,51 @@ describe('workspace root identity', () => {
     const persisted = relativeToWorkspaceRoot(ROOTS, `${EXEC}/report.pdf`);
     const resolved = resolvePersistedWorkspacePath(
       ROOTS,
-      persisted.rootKind,
+      persisted.workspaceRootKind,
       persisted.filePath,
+      existsUnder(`${STATE}/report.pdf`, `${EXEC}/report.pdf`),
+    );
+    expect(resolved).toBe(`${EXEC}/report.pdf`);
+  });
+
+  test('refuses to label a path that belongs to no root', () => {
+    // Relativising against roots[0] regardless used to mint a `../../..`
+    // escape string tagged 'state' -- an identity known to be false when it
+    // was written, which replay then rejected with a misleading cause.
+    let caught: unknown;
+    try {
+      relativeToWorkspaceRoot(ROOTS, '/somewhere/else/report.pdf');
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(PersistedWorkspacePathError);
+    expect((caught as PersistedWorkspacePathError).failure).toBe('unrooted');
+  });
+
+  test('the persisted key survives JSON round-trip into replay', () => {
+    // The regression this exists for: the producer spread `{filePath, rootKind}`
+    // into a payload whose schema calls the field `workspaceRootKind`. Spread
+    // does not trigger excess-property checks and the field is optional, so it
+    // typechecked, serialised under the wrong key, and replay silently fell
+    // back to the state root -- the exact behaviour the fix was meant to end.
+    // A pure-function test cannot see this; only crossing the serialisation
+    // boundary can.
+    const payload = {
+      kind: 'im_file' as const,
+      targetJid: 'feishu:chat',
+      workspaceFolder: 'fleetdeck',
+      fileName: 'report.pdf',
+      ...relativeToWorkspaceRoot(ROOTS, `${EXEC}/report.pdf`),
+    };
+    const revived = JSON.parse(JSON.stringify(payload)) as typeof payload;
+
+    expect(Object.keys(revived)).toContain('workspaceRootKind');
+    expect(revived.workspaceRootKind).toBe('execution');
+
+    const resolved = resolvePersistedWorkspacePath(
+      ROOTS,
+      revived.workspaceRootKind,
+      revived.filePath,
       existsUnder(`${STATE}/report.pdf`, `${EXEC}/report.pdf`),
     );
     expect(resolved).toBe(`${EXEC}/report.pdf`);

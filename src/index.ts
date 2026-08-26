@@ -2691,7 +2691,7 @@ function agentWorkspaceRootKind(
 function relativeToWorkspaceRoot(
   groupFolder: string,
   absPath: string,
-): { filePath: string; rootKind: WorkspaceRootKind } {
+): { filePath: string; workspaceRootKind: WorkspaceRootKind } {
   return relativeToWorkspaceRootPure(
     resolveWorkspaceImageRoots(groupFolder),
     absPath,
