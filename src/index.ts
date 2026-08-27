@@ -6636,26 +6636,26 @@ async function processGroupMessages(chatJid: string): Promise<boolean> {
   }
   // Retried executions reuse the same logical run but deliberately avoid a
   // second provider card. The final static fallback remains outbox-governed.
+  //
+  // Reservation is idempotent per run: the card id is derived from the run id,
+  // so a refused reservation can only mean this same run already created its
+  // card in an earlier attempt. That is the expected state on a retry, not a
+  // conflict -- concurrent execution is already fenced by the lease checked
+  // above. Continue without a second live card.
+  //
+  // This used to be gated on `queue.getRetryCount(chatJid)`, a counter scoped
+  // to the chat, while the reservation it guards is scoped to the turn run.
+  // When the chat-level counter sat at 0 for a run that had already made its
+  // card, the code decided it was a first attempt, was refused the card, and
+  // retried the whole turn -- which could never succeed, because the record it
+  // collided with was its own. One turn spun to attempt 3 and stayed
+  // `running`, and the user saw a card finalised as 处理出错.
   const retryAttempt = queue.getRetryCount(chatJid);
   let activeDurableCardLifecycle =
     publishesFrameworkAnswer(interactionMode) &&
-    retryAttempt === 0 &&
     streamingAddress?.provider === 'feishu'
       ? channelTurnRuntime?.reserveStreamingCard()
       : undefined;
-  if (
-    publishesFrameworkAnswer(interactionMode) &&
-    channelTurnRuntime &&
-    streamingAddress?.provider === 'feishu' &&
-    retryAttempt === 0 &&
-    !activeDurableCardLifecycle
-  ) {
-    channelTurnRuntime.retry('Duplicate streaming card reservation');
-    channelTurnRuntime.dispose();
-    if (idleTimer) clearTimeout(idleTimer);
-    activeImReplyRoutes.delete(effectiveGroup.folder);
-    return false;
-  }
   let channelOutboxScope: ActiveChannelOutboxScope | undefined;
   const channelOutboxScopesByInput = new Map<
     string,
@@ -15197,26 +15197,14 @@ async function processAgentConversation(
     );
     return false;
   }
-  const agentRetryAttempt = queue.getRetryCount(virtualChatJid);
+  // Same per-run idempotency as the main channel path above: a refused
+  // reservation means this run already has its card, which is what a retry
+  // should find. Concurrency is fenced by the lease, not by this.
   let activeAgentDurableCardLifecycle =
     publishesFrameworkAnswer(interactionMode) &&
-    agentRetryAttempt === 0 &&
     agentStreamingAddress?.provider === 'feishu'
       ? agentChannelTurnRuntime?.reserveStreamingCard()
       : undefined;
-  if (
-    publishesFrameworkAnswer(interactionMode) &&
-    agentChannelTurnRuntime &&
-    agentStreamingAddress?.provider === 'feishu' &&
-    agentRetryAttempt === 0 &&
-    !activeAgentDurableCardLifecycle
-  ) {
-    agentChannelTurnRuntime.retry('Duplicate streaming card reservation');
-    agentChannelTurnRuntime.dispose();
-    activeImReplyRoutes.delete(virtualChatJid);
-    updateAgentStatus(agentId, 'idle');
-    return false;
-  }
   let agentChannelOutboxScope: ActiveChannelOutboxScope | undefined;
   const agentChannelOutboxScopesByInput = new Map<
     string,

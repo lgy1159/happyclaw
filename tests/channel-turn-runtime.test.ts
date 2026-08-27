@@ -944,4 +944,27 @@ describe('provider reconciliation', () => {
     );
     expect(create).not.toHaveBeenCalled();
   });
+
+  test('a re-execution of the same run is refused a second card but stays claimed', () => {
+    // The card id is derived from the run id, so a refused reservation can only
+    // mean this same run already made its card. Callers used to read that as a
+    // conflict and retry the whole turn, which could never clear -- the record
+    // it collided with was its own. One turn reached attempt 3, stayed
+    // `running`, and the user saw a card finalised as an error.
+    const input = {
+      ...route,
+      externalMessageId: 'msg-second-card-refused',
+      agentId: 'agent-second-card-refused',
+    };
+    const runtime = ChannelTurnRuntime.start(input);
+    expect(runtime.reserveStreamingCard()).toBeDefined();
+
+    // Asked again: refused, and crucially still claimed -- the run is fine to
+    // continue, it simply has no second live card.
+    expect(runtime.reserveStreamingCard()).toBeUndefined();
+    expect(runtime.isClaimed).toBe(true);
+    expect(reliability.getChannelTurnRun(runtime.runId)).toMatchObject({
+      status: 'running',
+    });
+  });
 });
