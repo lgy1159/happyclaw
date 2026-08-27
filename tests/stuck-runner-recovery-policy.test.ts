@@ -41,15 +41,36 @@ afterEach(() => {
 });
 
 describe('stuck runner recovery policy', () => {
-  test('host CPU activity defers at 3m but the absolute IPC ceiling forces at 10m', () => {
+  test('a runner that is visibly working keeps its turn past the base ceiling', () => {
     expect(
       decideStuckRunnerRecovery(ipcCandidate(), 'active', FORCE_RESTART_MS),
     ).toEqual({ action: 'defer', reason: 'cpu_active' });
 
+    // A task simply taking longer than the base ceiling is not a hang. Killing
+    // it here also never recovered anything: the replayed turn needs the same
+    // time, so the next sweep killed it again.
     expect(
       decideStuckRunnerRecovery(
         ipcCandidate({ ipcOwedMs: FORCE_RESTART_MS }),
         'active',
+        FORCE_RESTART_MS,
+      ),
+    ).toEqual({ action: 'defer', reason: 'cpu_active' });
+
+    // The wider ceiling is still a ceiling.
+    expect(
+      decideStuckRunnerRecovery(
+        ipcCandidate({ ipcOwedMs: 6 * FORCE_RESTART_MS }),
+        'active',
+        FORCE_RESTART_MS,
+      ),
+    ).toEqual({ action: 'restart', reason: 'absolute_ipc_ceiling' });
+
+    // No observable progress still forces at the base ceiling.
+    expect(
+      decideStuckRunnerRecovery(
+        ipcCandidate({ ipcOwedMs: FORCE_RESTART_MS }),
+        'inactive',
         FORCE_RESTART_MS,
       ),
     ).toEqual({ action: 'restart', reason: 'absolute_ipc_ceiling' });

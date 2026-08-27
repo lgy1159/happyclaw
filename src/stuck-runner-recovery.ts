@@ -134,10 +134,27 @@ export async function resolveRunnerCpuActivity(
 }
 
 /**
+ * How much longer a demonstrably working runner may stay in debt.
+ *
+ * The absolute ceiling exists so owed work cannot be deferred forever by a
+ * signal that never goes false. It is not meant to cap how long a legitimate
+ * task may take, so a runner burning CPU gets a wider ceiling rather than the
+ * same one as a silent process.
+ */
+const ACTIVE_IPC_CEILING_FACTOR = 6;
+
+/**
  * Decide whether an already-idle candidate should restart now. IPC work uses
  * an absolute debt age that ordinary output cannot refresh. Before that
  * ceiling, container work is conservatively preserved because host `ps`
  * cannot observe CPU inside Docker; host probe failures are likewise deferred.
+ *
+ * The debt age measures how long the answer has been outstanding, not how long
+ * the runner has been stuck. Restarting on it alone killed runners that were
+ * visibly working — a ten-minute task was indistinguishable from a hang, and
+ * because the replayed turn takes just as long, the kill repeated instead of
+ * recovering anything. Progress is what earns the wider ceiling; a runner with
+ * no observable CPU still hits the original one.
  */
 export function decideStuckRunnerRecovery(
   candidate: StuckRecoveryCandidate,
@@ -147,7 +164,9 @@ export function decideStuckRunnerRecovery(
   if (
     candidate.reason === 'ipc_injected' &&
     candidate.ipcOwedMs !== null &&
-    candidate.ipcOwedMs >= forceRestartMs
+    candidate.ipcOwedMs >=
+      forceRestartMs *
+        (cpuActivity === 'active' ? ACTIVE_IPC_CEILING_FACTOR : 1)
   ) {
     return { action: 'restart', reason: 'absolute_ipc_ceiling' };
   }
