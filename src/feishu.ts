@@ -604,6 +604,20 @@ function toEpochMs(value: string | number | undefined): number {
   return numeric < 1e12 ? Math.trunc(numeric * 1000) : Math.trunc(numeric);
 }
 
+/**
+ * The two fragments answer different questions and must not be conflated.
+ *
+ * `#thread:` says the reply belongs to a topic — a native Feishu thread, or a
+ * context this bot minted for an isolated conversation agent. `#root:` says
+ * only which message to anchor the reply to.
+ *
+ * Deriving `reply_in_thread` from the root turned every quote-reply into a new
+ * topic: Feishu stamps `root_id` on an ordinary 「回复」 without any thread, the
+ * root reached the route target, and the answer opened a topic the user never
+ * asked for. Topics stay keyed on the thread fragment, which every minted
+ * context carries (see buildNativeThreadRouteJid), so the isolated-agent
+ * behaviour is unchanged.
+ */
 export interface FeishuRouteTarget {
   raw: string;
   chatId: string;
@@ -628,7 +642,7 @@ export function parseFeishuRouteTarget(raw: string): FeishuRouteTarget {
     chatId,
     threadId,
     rootMessageId,
-    replyInThread: !!rootMessageId,
+    replyInThread: !!threadId,
   };
 }
 

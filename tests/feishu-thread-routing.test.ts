@@ -37,15 +37,30 @@ describe('parseFeishuRouteTarget', () => {
       mentionedBot: true,
       messageId: 'om_mention',
     });
+    // The minted context is carried as the thread fragment, which is what
+    // buildNativeThreadRouteJid emits for this case at runtime.
     const target = buildFeishuRouteTarget(
       'oc_ordinary',
-      undefined,
+      plan.contextId,
       plan.rootMessageId,
     );
     expect(target).toMatchObject({
       chatId: 'oc_ordinary',
+      threadId: 'om_mention',
       rootMessageId: 'om_mention',
       replyInThread: true,
+    });
+  });
+
+  test('a quote-reply anchors without opening a topic', () => {
+    // Feishu stamps root_id on an ordinary 「回复」 and leaves thread_id unset.
+    // The answer must quote that message without minting a topic for it.
+    expect(parseFeishuRouteTarget('oc_123#root:om_quoted')).toEqual({
+      raw: 'oc_123#root:om_quoted',
+      chatId: 'oc_123',
+      threadId: undefined,
+      rootMessageId: 'om_quoted',
+      replyInThread: false,
     });
   });
 });
